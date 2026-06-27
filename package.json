@@ -1,0 +1,65 @@
+{
+  "name": "network-meeting-assistant",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Portable Electron assistant for online meetings",
+  "author": "Codex",
+  "type": "module",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build && electron-builder",
+    "build:win-noadmin": "tsc && vite build && electron-builder --win zip",
+    "build:win-unpacked": "tsc && vite build && electron-builder --win dir",
+    "preview": "vite preview"
+  },
+  "build": {
+    "appId": "com.networkmeeting.assistant",
+    "productName": "网络会议助手",
+    "asar": true,
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**",
+      "dist-electron/**",
+      "package.json"
+    ],
+    "extraFiles": [
+      {
+        "from": "PORTABLE_README.txt",
+        "to": "PORTABLE_README.txt"
+      }
+    ],
+    "win": {
+      "signAndEditExecutable": false,
+      "target": [
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "${productName}-${version}-${arch}.${ext}"
+    }
+  },
+  "dependencies": {
+    "@alicloud/pop-core": "^1.7.13",
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0",
+    "recordrtc": "^5.6.2"
+  },
+  "devDependencies": {
+    "@types/react": "^18.2.66",
+    "@types/react-dom": "^18.2.22",
+    "@types/recordrtc": "^5.6.14",
+    "@vitejs/plugin-react": "^4.2.1",
+    "electron": "^29.4.6",
+    "electron-builder": "^24.13.3",
+    "typescript": "^5.2.2",
+    "vite": "^5.2.0",
+    "vite-plugin-electron": "^0.28.4",
+    "vite-plugin-electron-renderer": "^0.14.5"
+  }
+}
