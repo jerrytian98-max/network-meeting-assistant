@@ -11,6 +11,15 @@ export default defineConfig({
       main: {
         // Shortcut of `build.lib.entry`.
         entry: 'electron/main.ts',
+        vite: {
+          build: {
+            rollupOptions: {
+              // ws has optional native accelerators. Keep it external so its
+              // runtime try/catch can fall back to the pure JavaScript path.
+              external: ['ws', 'sherpa-onnx-node'],
+            },
+          },
+        },
       },
       preload: {
         // Shortcut of `build.rollupOptions.input`.

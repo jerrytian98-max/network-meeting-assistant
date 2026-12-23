@@ -1,87 +1,69 @@
-/* ============================================================
- * 设计 token —— 单一来源（颜色 / 字体 / 圆角 / 阴影）
- * 视觉方向：扁平深色底 + 单一青色主色 + 语义绿/红；中英分层字体栈。
- * 改主题只改这里；index.css 与组件统一用 var() 引用。
- * ============================================================ */
 :root {
-  /* —— 字体 ——
-   * 原则：西文字体放前面（逐字形匹配，英文/数字用好字形），中文回退系统苹方/雅黑。
-   * 默认零网络依赖、可离线、国内可用。
-   * 想要 Win/Mac 像素级一致：把 IBM Plex Sans / JetBrains Mono 的 woff2 放进 src/fonts/，
-   * 取消下面 @font-face 注释即可自动启用（无需改这里的变量）。 */
-  --font-ui: "IBM Plex Sans", "PingFang SC", "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Consolas, "PingFang SC", monospace;
-
-  /* —— 背景层级（由深到浅）—— */
-  --bg-0: #0a0e15;        /* 页面底色（扁平，近黑） */
-  --bg-1: #10161f;        /* 转录区 / 滚动区底 */
-  --bg-2: #0e141e;        /* 工具条 / 抽屉 / 内嵌块 */
-  --bg-3: #1b2430;        /* 卡片分隔 */
-  --surface: #121823;     /* 主面板（设置等） */
-  --surface-alt: #10161f;
-  --field-bg: #0a0e15;    /* 输入框底 */
-
-  /* —— 边框 —— */
-  --border: rgba(148, 163, 184, 0.16);
-  --border-soft: rgba(148, 163, 184, 0.10);
-  --border-strong: rgba(148, 163, 184, 0.24);
-  --border-line: rgba(148, 163, 184, 0.20);
-
-  /* —— 文本（三档 + 强调）—— */
-  --text: #e7edf5;
-  --text-strong: #ffffff;
-  --text-muted: #cdd6e1;
-  --text-dim: #9fadbd;
-  --text-faint: #6b7785;
-
-  /* —— 主色：单一青色 —— */
-  --accent: #18b59c;
-  --accent-hover: #20c9ae;
-  --accent-ink: #04140f;            /* 主色按钮上的深色文字（保证对比度） */
-  --accent-soft: rgba(24, 181, 156, 0.12);
-  --accent-border: rgba(24, 181, 156, 0.30);
-
-  /* —— 语义色 —— */
-  --ok: #3ecf8e;
-  --warn: #f5b545;
-  --danger: #e5544b;
-  --danger-text: #ff9a93;
-  --danger-soft: rgba(229, 84, 75, 0.14);
-  --danger-border: rgba(229, 84, 75, 0.50);
-  --teal: var(--accent);
-
-  /* —— 按钮填充（覆盖旧的渐变变量，使内联用 var() 的按钮也跟着更新）——
-   * 默认 = ghost（透明 + 描边）；strong = 主色实底；danger = 红。 */
-  --button-fill: transparent;
-  --button-fill-strong: var(--accent);
-  --button-fill-muted: transparent;
-  --button-fill-danger: var(--danger-soft);
-  --button-border: var(--border-strong);
-  --button-shadow: none;
-
-  /* —— 圆角 / 阴影 —— */
-  --radius-sm: 9px;
-  --radius-md: 11px;
-  --radius-lg: 14px;
-  --radius-xl: 18px;
-  --shadow-panel: 0 20px 60px rgba(0, 0, 0, 0.40);
-  --shadow-soft: 0 10px 30px rgba(0, 0, 0, 0.25);
+  color-scheme: light dark;
+  --font-ui: -apple-system, "SF Pro Text", "Segoe UI Variable Text", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --font-display: -apple-system, "SF Pro Display", "Segoe UI Variable Display", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --font-mono: "SF Mono", "Cascadia Code", Consolas, monospace;
+  --canvas: #f2f5f8;
+  --sky: #dbeafb;
+  --mist: #daf2ef;
+  --glass: rgb(255 255 255 / 48%);
+  --surface: rgb(255 255 255 / 92%);
+  --surface-elevated: #fff;
+  --subtle: #f4f6f8;
+  --hover: rgb(58 82 113 / 7%);
+  --border: rgb(42 67 87 / 10%);
+  --border-line: rgb(42 67 87 / 14%);
+  --border-strong: rgb(42 67 87 / 20%);
+  --text-strong: #14212e;
+  --text: #253546;
+  --text-muted: #4f6072;
+  --text-dim: #647282;
+  --accent: #067d80;
+  --accent-hover: #00696f;
+  --accent-soft: #e1f4f1;
+  --action: linear-gradient(160deg, #0d8984, #006c78);
+  --on-action: #fff;
+  --ok: #147453;
+  --recording: #55e6b4;
+  --warn: #956006;
+  --danger-text: #b53336;
+  --danger-soft: #ffebeb;
+  --chat-question-bg: var(--subtle);
+  --chat-question-border: var(--border);
+  --shadow-panel: 0 1px 3px rgb(29 59 83 / 4%), 0 12px 30px -14px rgb(25 49 75 / 12%);
+  --shadow-control: 0 1px 2px rgb(29 59 83 / 7%), 0 2px 6px rgb(29 59 83 / 3%);
+  --radius-card: 20px;
+  --radius-control: 10px;
+  --gap: clamp(14px, 1.6vw, 24px);
+  --inset: clamp(18px, 2.3vw, 36px);
 }
-
-/* ——（可选）离线打包字体：把对应 woff2 放进 src/fonts/ 后取消注释即可启用 ——
-@font-face {
-  font-family: "IBM Plex Sans";
-  src: url("../fonts/IBMPlexSans-Regular.woff2") format("woff2");
-  font-weight: 400; font-style: normal; font-display: swap;
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas: #12171d;
+    --sky: #1f3046;
+    --mist: #133536;
+    --glass: rgb(37 46 57 / 54%);
+    --surface: rgb(34 41 50 / 96%);
+    --surface-elevated: #343e49;
+    --subtle: #1a2129;
+    --hover: rgb(205 232 251 / 8%);
+    --border: rgb(224 241 255 / 9%);
+    --border-line: rgb(224 241 255 / 14%);
+    --border-strong: rgb(224 241 255 / 22%);
+    --text-strong: #f8fbff;
+    --text: #e2eaf4;
+    --text-muted: #b9c6d5;
+    --text-dim: #a2b0bf;
+    --accent: #62dcca;
+    --accent-hover: #88e6db;
+    --accent-soft: #1c4143;
+    --action: linear-gradient(160deg, #7fe8d0, #4cc7c8);
+    --on-action: #09252c;
+    --ok: #65deb3;
+    --warn: #ffc574;
+    --danger-text: #ffa8a8;
+    --danger-soft: #502e35;
+    --shadow-panel: 0 2px 3px rgb(0 0 0 / 6%), 0 12px 32px -16px rgb(0 0 0 / 35%);
+    --shadow-control: 0 1px 4px rgb(0 0 0 / 18%);
+  }
 }
-@font-face {
-  font-family: "IBM Plex Sans";
-  src: url("../fonts/IBMPlexSans-SemiBold.woff2") format("woff2");
-  font-weight: 600 800; font-style: normal; font-display: swap;
-}
-@font-face {
-  font-family: "JetBrains Mono";
-  src: url("../fonts/JetBrainsMono-Regular.woff2") format("woff2");
-  font-weight: 400 600; font-style: normal; font-display: swap;
-}
-*/

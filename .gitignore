@@ -9,6 +9,15 @@ release/
 # Local runtime data
 meeting-assistant-data/
 ai-debug-logs/
+archived-user-data/
+*-data/
+*-config-*.json
+*-ai-debug-logs-*/
+*.wav
+*.pcm
+*.pem
+*.key
+resources/local-asr-model/*/
 
 # Environment and credentials
 .env
@@ -21,6 +30,8 @@ ai-debug-logs/
 *.temp
 *.bak
 *.dmp
+*.zip
+*.exe
 
 # Editor and operating-system files
 .vscode/

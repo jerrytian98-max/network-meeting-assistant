@@ -1,10 +1,20 @@
-import { app, BrowserWindow, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, session } from 'electron'
+import { app, BrowserWindow, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, protocol, screen, session, shell } from 'electron'
 import { createRequire } from 'node:module'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { appendFile, cp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import WebSocket, { type RawData } from 'ws'
+import { closeAllLocalAsrSessions, registerLocalAsrIpc } from './local-asr'
+import { createMeetingStore } from './meeting-store'
+import { playAudio } from './meeting-audio'
+import { defaultShortcuts, overlayActions, validShortcuts } from '../src/lib/overlay-settings'
+import { build } from '../package.json'
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'hearcue-audio', privileges: { standard: true, secure: true, stream: true } },
+])
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const require = createRequire(import.meta.url)
@@ -72,8 +82,51 @@ const tryUsePortableDataPath = () => {
 }
 
 const runtimeStorageInfo = tryUsePortableDataPath()
+// Electron 29 puts this name in the User-Agent, including for local audio requests.
+// Use the bilingual product name only for display, and keep the original profile.
+app.setName('Hearcue')
+if (app.getPath('userData') !== runtimeStorageInfo.userDataPath) {
+  app.setPath('userData', runtimeStorageInfo.userDataPath)
+}
 
 let win: BrowserWindow | null = null
+function requireMainWindow() {
+  if (!win || win.isDestroyed()) throw new Error('主窗口已关闭，请重新打开后再试')
+  return win
+}
+let overlayModeActive = false
+let homeWindow: { bounds: Electron.Rectangle; maximized: boolean } | undefined
+let floatingBounds: Electron.Rectangle | undefined
+
+function switchWindowLayout(window: BrowserWindow, floating: boolean) {
+  if (window.isFullScreen()) return
+  if (floating) {
+    const bounds = window.getNormalBounds()
+    homeWindow = { bounds, maximized: window.isMaximized() }
+    if (homeWindow.maximized) window.unmaximize()
+    const width = Math.min(740, bounds.width)
+    const height = Math.min(410, bounds.height)
+    // Reuse the user's floating layout, unless its display has been disconnected.
+    const target = floatingBounds ?? {
+      x: bounds.x + Math.round((bounds.width - width) / 2),
+      y: bounds.y + Math.round((bounds.height - height) / 2),
+      width, height,
+    }
+    const area = screen.getDisplayMatching(target).workArea
+    window.setBounds({
+      x: Math.max(area.x, Math.min(target.x, area.x + area.width - target.width)),
+      y: Math.max(area.y, Math.min(target.y, area.y + area.height - target.height)),
+      width: Math.min(target.width, area.width),
+      height: Math.min(target.height, area.height),
+    })
+  } else if (homeWindow) {
+    floatingBounds = window.getNormalBounds()
+    if (window.isMaximized()) window.unmaximize()
+    window.setBounds(homeWindow.bounds)
+    if (homeWindow.maximized) window.maximize()
+    homeWindow = undefined
+  }
+}
 const preload = path.join(__dirname, 'preload.cjs')
 const url = process.env.VITE_DEV_SERVER_URL
 const indexHtml = path.join(process.env.DIST, 'index.html')
@@ -93,7 +146,7 @@ type ProxyLLMStreamRequest = ProxyLLMRequest & {
   requestId: string
 }
 
-type LLMProvider = 'minimax' | 'openai'
+type LLMProvider = 'minimax' | 'openai' | 'openrouter' | 'siliconflow' | 'deepseek' | 'zhipu'
 
 type ProviderModelsRequest = {
   provider?: LLMProvider
@@ -101,9 +154,78 @@ type ProviderModelsRequest = {
   limit?: number
 }
 
+type LLMPreconnectRequest = {
+  provider?: LLMProvider
+  apiKey?: string
+  model?: string
+}
+
+type LLMStreamTiming = {
+  responseHeadersMs?: number
+  firstChunkMs?: number
+  totalMs?: number
+  attempts: number
+}
+
+type LLMModelWarmupRequest = {
+  provider?: LLMProvider
+  apiKey?: string
+  model?: string
+}
+
 type AliyunTokenRequest = {
   accessKeyId: string
   accessKeySecret: string
+}
+
+type BailianRegion = 'cn-beijing' | 'ap-southeast-1'
+
+type BailianAsrStartRequest = {
+  requestId: string
+  apiKey: string
+  workspaceId: string
+  region?: BailianRegion
+  model?: string
+  maxSentenceSilenceMs?: number
+  vocabularyId?: string
+  contextText?: string
+}
+
+type BailianAsrAudioRequest = {
+  requestId: string
+  audio: ArrayBuffer | Uint8Array
+}
+
+type BailianAsrStopRequest = {
+  requestId: string
+}
+
+type BailianAsrEvent = {
+  requestId: string
+  type: 'connecting' | 'ready' | 'result' | 'reconnecting' | 'finished' | 'error'
+  text?: string
+  isFinal?: boolean
+  sentenceId?: number
+  usageDuration?: number
+  attempt?: number
+  error?: string
+  errorCode?: string
+}
+
+type BailianAsrSession = {
+  requestId: string
+  ownerId: number
+  sender: Electron.WebContents
+  payload: BailianAsrStartRequest
+  socket: WebSocket | null
+  taskId: string
+  taskStarted: boolean
+  stopped: boolean
+  finishing: boolean
+  reconnectAttempts: number
+  reconnectTimer: NodeJS.Timeout | null
+  queuedAudio: Buffer[]
+  queuedAudioBytes: number
 }
 
 type VisualCaptureRequest = {
@@ -148,6 +270,10 @@ const MAX_WEBPAGE_TEXT_CHARS = 60000
 const AI_DEBUG_LOG_DIR_NAME = 'ai-debug-logs'
 const DEFAULT_LLM_TIMEOUT_MS = 45000
 const DEFAULT_LLM_RETRIES = 1
+const BAILIAN_ASR_MODEL = 'fun-asr-realtime'
+const BAILIAN_ASR_MAX_RECONNECTS = 3
+const BAILIAN_ASR_MAX_QUEUED_AUDIO_BYTES = 16_000 * 2 * 10
+const activeBailianAsrSessions = new Map<string, BailianAsrSession>()
 const MINIMAX_FALLBACK_MODEL_OPTIONS = [
   'MiniMax-M2.7',
   'MiniMax-M2.7-highspeed',
@@ -158,12 +284,29 @@ const MINIMAX_FALLBACK_MODEL_OPTIONS = [
   'MiniMax-M2',
 ]
 const OPENAI_FALLBACK_MODEL_OPTIONS = ['gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-4.1']
+const OPENROUTER_FALLBACK_MODEL_OPTIONS = ['openrouter/auto', 'openai/gpt-5.2']
+const SILICONFLOW_FALLBACK_MODEL_OPTIONS = [
+  'Pro/zai-org/GLM-4.7',
+  'deepseek-ai/DeepSeek-V3.2',
+  'Qwen/Qwen3.5-35B-A3B',
+  'Qwen/Qwen3.5-27B',
+]
+const DEEPSEEK_FALLBACK_MODEL_OPTIONS = ['deepseek-v4-pro', 'deepseek-v4-flash']
+const ZHIPU_FALLBACK_MODEL_OPTIONS = [
+  'glm-5.2',
+  'glm-5.1',
+  'glm-5-turbo',
+  'glm-5',
+  'glm-4.7',
+  'glm-4.7-flash',
+  'glm-4.7-flashx',
+  'glm-4.6',
+  'glm-4.6v-flash',
+  'glm-4.5-air',
+]
 const activeStreamControllers = new Map<string, AbortController>()
-const OVERLAY_SHORTCUTS = [
-  { accelerator: 'F1', action: 'screen-answer' },
-  { accelerator: 'F3', action: 'smart-webpage' },
-  { accelerator: 'F4', action: 'exit-overlay' },
-] as const
+const activeModelWarmups = new Map<string, Promise<Record<string, unknown>>>()
+const registeredOverlayKeys = new Set<string>()
 
 const getAiDebugLogRoot = () => path.join(app.getPath('userData'), AI_DEBUG_LOG_DIR_NAME)
 
@@ -178,6 +321,8 @@ const createLogId = (prefix: string) =>
 
 const APP_SESSION_STARTED_AT = new Date().toISOString()
 const APP_SESSION_ID = `session_${safeFilePart(APP_SESSION_STARTED_AT)}_${randomUUID().slice(0, 8)}`
+const meetingRoot = path.join(getAiDebugLogRoot(), 'meetings')
+const meetingStore = createMeetingStore(meetingRoot, APP_SESSION_ID)
 
 const ensureAiDebugLogDirs = async () => {
   const root = getAiDebugLogRoot()
@@ -644,8 +789,14 @@ const normalizeWebpageUrl = (rawUrl: string) => {
   return parsed.toString()
 }
 
-const getProviderLabel = (provider?: LLMProvider) =>
-  provider === 'openai' ? 'OpenAI' : 'MiniMax'
+const getProviderLabel = (provider?: LLMProvider) => {
+  if (provider === 'openai') return 'OpenAI'
+  if (provider === 'openrouter') return 'OpenRouter'
+  if (provider === 'siliconflow') return '硅基流动'
+  if (provider === 'deepseek') return 'DeepSeek'
+  if (provider === 'zhipu') return '智谱'
+  return 'MiniMax'
+}
 
 const getLLMEndpoint = (payload: ProxyLLMRequest, streamOnly = false) => {
   const provider = payload.provider
@@ -654,9 +805,17 @@ const getLLMEndpoint = (payload: ProxyLLMRequest, streamOnly = false) => {
   if (provider) {
     if (operation === 'models') {
       if (provider === 'openai') return 'https://api.openai.com/v1/models'
+      if (provider === 'openrouter') return 'https://openrouter.ai/api/v1/models'
+      if (provider === 'siliconflow') return 'https://api.siliconflow.cn/v1/models?sub_type=chat'
+      if (provider === 'deepseek') return 'https://api.deepseek.com/models'
+      if (provider === 'zhipu') return 'https://open.bigmodel.cn/api/paas/v4/models'
       return 'https://api.minimax.chat/v1/models'
     }
     if (provider === 'openai') return 'https://api.openai.com/v1/chat/completions'
+    if (provider === 'openrouter') return 'https://openrouter.ai/api/v1/chat/completions'
+    if (provider === 'siliconflow') return 'https://api.siliconflow.cn/v1/chat/completions'
+    if (provider === 'deepseek') return 'https://api.deepseek.com/chat/completions'
+    if (provider === 'zhipu') return 'https://open.bigmodel.cn/api/paas/v4/chat/completions'
     return 'https://api.minimax.chat/v1/text/chatcompletion_v2'
   }
 
@@ -665,16 +824,35 @@ const getLLMEndpoint = (payload: ProxyLLMRequest, streamOnly = false) => {
     ? [
       'https://api.minimax.chat/v1/text/chatcompletion_v2',
       'https://api.openai.com/v1/chat/completions',
+      'https://openrouter.ai/api/v1/chat/completions',
+      'https://api.siliconflow.cn/v1/chat/completions',
+      'https://api.deepseek.com/chat/completions',
+      'https://open.bigmodel.cn/api/paas/v4/chat/completions',
     ]
     : [
       'https://api.minimax.chat/v1/text/chatcompletion_v2',
       'https://api.minimax.chat/v1/models',
       'https://api.openai.com/v1/chat/completions',
       'https://api.openai.com/v1/models',
+      'https://openrouter.ai/api/v1/chat/completions',
+      'https://openrouter.ai/api/v1/models',
+      'https://api.siliconflow.cn/v1/chat/completions',
+      'https://api.siliconflow.cn/v1/models?sub_type=chat',
+      'https://api.deepseek.com/chat/completions',
+      'https://api.deepseek.com/models',
+      'https://open.bigmodel.cn/api/paas/v4/chat/completions',
+      'https://open.bigmodel.cn/api/paas/v4/models',
     ]
 
   return allowed.includes(endpoint) ? endpoint : ''
 }
+
+const getLLMRequestHeaders = (provider: LLMProvider | undefined, apiKey: string, stream = false) => ({
+  'Content-Type': 'application/json',
+  'Authorization': `Bearer ${apiKey}`,
+  ...(stream ? { 'Accept': 'text/event-stream', 'Cache-Control': 'no-cache' } : {}),
+  ...(provider === 'openrouter' ? { 'X-OpenRouter-Title': 'Hearcue' } : {}),
+})
 
 const parseJsonSafely = (raw: string) => {
   try {
@@ -770,6 +948,7 @@ const withSelfWindowExcludedFromCapture = async <T>(
 ) => {
   const targetWindow = win
   const shouldHide =
+    overlayModeActive &&
     Boolean(targetWindow) &&
     !targetWindow!.isDestroyed() &&
     targetWindow!.isVisible()
@@ -821,10 +1000,7 @@ const requestLLM = async (payload: ProxyLLMRequest) => {
     try {
       const response = await fetchWithTimeout(endpoint, {
         method,
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${apiKey}`,
-        },
+        headers: getLLMRequestHeaders(payload.provider, apiKey),
         body: method === 'GET' ? undefined : JSON.stringify(payload.body ?? {}),
       }, timeoutMs)
       const result = await responseToProxyResult(response, payload, endpoint)
@@ -859,7 +1035,7 @@ const fetchTextPage = async (targetUrl: string, timeoutMs = 12000) => {
     method: 'GET',
     headers: {
       'Accept': 'text/html,text/plain;q=0.9,*/*;q=0.8',
-      'User-Agent': 'Mozilla/5.0 NetworkMeetingAssistant/1.0',
+      'User-Agent': `Mozilla/5.0 Hearcue/${app.getVersion()}`,
     },
   }, timeoutMs)
   if (!response.ok) throw new Error(`${response.status} ${response.statusText}`)
@@ -949,13 +1125,136 @@ const listProviderModels = async (payload: ProviderModelsRequest) => {
     }
   }
 
+  if (provider === 'openrouter') {
+    const key = payload.apiKey?.trim()
+    if (!key) {
+      return { ok: false, provider, models: [], error: 'Missing OpenRouter API key' }
+    }
+    const result = await requestLLM({
+      provider,
+      operation: 'models',
+      apiKey: key,
+      method: 'GET',
+      timeoutMs: 30000,
+      retries: 1,
+    })
+    if (!result.ok) {
+      return { ok: false, provider, models: [], error: result.error, errorDetail: result.errorDetail }
+    }
+
+    const sourceModels = Array.isArray(result.data?.data) ? result.data.data : []
+    const models = sourceModels
+      .filter((model: any) => {
+        const outputModalities = model?.architecture?.output_modalities
+        return !Array.isArray(outputModalities) || outputModalities.includes('text')
+      })
+      .map((model: any) => ({
+        id: model?.id,
+        created: Number(model?.created || 0),
+      }))
+      .filter((model: any) => typeof model.id === 'string' && model.id.trim())
+      .sort((a: any, b: any) => b.created - a.created)
+      .slice(0, limit)
+      .map((model: any) => model.id)
+
+    return {
+      ok: models.length > 0,
+      provider,
+      models: models.length > 0 ? models : OPENROUTER_FALLBACK_MODEL_OPTIONS.slice(0, limit),
+      source: 'openrouter-models-api',
+      warning: models.length > 0 ? '' : 'OpenRouter /models 未返回可识别的文本模型，已使用内置列表',
+      error: models.length > 0 ? undefined : 'No chat models found',
+    }
+  }
+
+  if (provider === 'siliconflow') {
+    const key = payload.apiKey?.trim()
+    if (!key) {
+      return { ok: false, provider, models: [], error: 'Missing SiliconFlow API key' }
+    }
+    const result = await requestLLM({
+      provider,
+      operation: 'models',
+      apiKey: key,
+      method: 'GET',
+      timeoutMs: 30000,
+      retries: 1,
+    })
+    if (!result.ok) {
+      return { ok: false, provider, models: [], error: result.error, errorDetail: result.errorDetail }
+    }
+
+    const sourceModels = Array.isArray(result.data?.data) ? result.data.data : []
+    const models = sourceModels
+      .map((model: any) => ({
+        id: model?.id,
+        created: Number(model?.created || 0),
+      }))
+      .filter((model: any) => typeof model.id === 'string' && model.id.trim())
+      .sort((a: any, b: any) => b.created - a.created)
+      .slice(0, limit)
+      .map((model: any) => model.id)
+
+    return {
+      ok: models.length > 0,
+      provider,
+      models: models.length > 0 ? models : SILICONFLOW_FALLBACK_MODEL_OPTIONS.slice(0, limit),
+      source: 'siliconflow-models-api',
+      warning: models.length > 0 ? '' : '硅基流动 /models 未返回可识别的聊天模型，已使用内置列表',
+      error: models.length > 0 ? undefined : 'No chat models found',
+    }
+  }
+
+  if (provider === 'deepseek') {
+    const key = payload.apiKey?.trim()
+    if (!key) {
+      return { ok: false, provider, models: [], error: 'Missing DeepSeek API key' }
+    }
+    const result = await requestLLM({
+      provider,
+      operation: 'models',
+      apiKey: key,
+      method: 'GET',
+      timeoutMs: 30000,
+      retries: 1,
+    })
+    if (!result.ok) {
+      return { ok: false, provider, models: [], error: result.error, errorDetail: result.errorDetail }
+    }
+
+    const sourceModels = Array.isArray(result.data?.data) ? result.data.data : []
+    const models = sourceModels
+      .map((model: any) => model?.id)
+      .filter((modelId: any) => typeof modelId === 'string' && modelId.trim())
+      .slice(0, limit)
+
+    return {
+      ok: models.length > 0,
+      provider,
+      models: models.length > 0 ? models : DEEPSEEK_FALLBACK_MODEL_OPTIONS.slice(0, limit),
+      source: 'deepseek-models-api',
+      warning: models.length > 0 ? '' : 'DeepSeek /models 未返回可识别的模型，已使用内置列表',
+      error: models.length > 0 ? undefined : 'No chat models found',
+    }
+  }
+
+  if (provider === 'zhipu') {
+    return {
+      ok: true,
+      provider,
+      models: ZHIPU_FALLBACK_MODEL_OPTIONS.slice(0, limit),
+      source: 'zhipu-official-model-catalog',
+      warning: '智谱未公开稳定的账号模型列表接口，已使用官方当前模型清单；具体权限请通过连通性测试确认。',
+    }
+  }
+
   return { ok: false, provider, models: [], error: 'Unsupported provider' }
 }
 
 const exportLocalConfig = async (payload: ConfigExportRequest) => {
-  const result = await dialog.showSaveDialog(win || undefined, {
-    title: '导出网络会议助手本地配置',
-    defaultPath: `meeting-assistant-config-${safeFilePart(new Date().toISOString())}.json`,
+  const result = await dialog.showSaveDialog(requireMainWindow(), {
+    title: '导出听弦本地配置',
+    defaultPath: `hearcue-config-${safeFilePart(new Date().toISOString())}.json`,
     filters: [{ name: 'JSON', extensions: ['json'] }],
   })
   if (result.canceled || !result.filePath) {
@@ -964,7 +1263,7 @@ const exportLocalConfig = async (payload: ConfigExportRequest) => {
 
   const data = {
     version: 1,
-    app: 'network-meeting-assistant',
+    app: 'hearcue',
     exportedAt: new Date().toISOString(),
     config: payload.config || {},
   }
@@ -973,8 +1272,8 @@ const exportLocalConfig = async (payload: ConfigExportRequest) => {
 }
 
 const importLocalConfig = async () => {
-  const result = await dialog.showOpenDialog(win || undefined, {
-    title: '导入网络会议助手本地配置',
+  const result = await dialog.showOpenDialog(requireMainWindow(), {
+    title: '导入听弦本地配置',
     properties: ['openFile'],
     filters: [{ name: 'JSON', extensions: ['json'] }],
   })
@@ -983,8 +1282,11 @@ const importLocalConfig = async () => {
   }
 
   const raw = await readFile(result.filePaths[0], 'utf8')
-  const parsed = JSON.parse(raw)
+  const parsed = JSON.parse(raw.replace(/^\uFEFF/, ''))
   const config = parsed?.config && typeof parsed.config === 'object' ? parsed.config : parsed
+  if (!config || typeof config !== 'object' || Array.isArray(config) || !Object.keys(config).length) {
+    throw new Error('配置文件内容无效，请选择听弦导出的 JSON 文件')
+  }
   return { ok: true, filePath: result.filePaths[0], config }
 }
 
@@ -1003,7 +1305,7 @@ const checkAiDebugLogDirectory = async () => {
 
 const exportAiDebugLogs = async () => {
   const root = await ensureAiDebugLogDirs()
-  const result = await dialog.showOpenDialog(win || undefined, {
+  const result = await dialog.showOpenDialog(requireMainWindow(), {
     title: '选择日志导出目录',
     properties: ['openDirectory', 'createDirectory'],
   })
@@ -1011,12 +1313,19 @@ const exportAiDebugLogs = async () => {
     return { ok: false, canceled: true, error: 'Export canceled', logRoot: root }
   }
 
-  const targetDir = path.join(result.filePaths[0], `meeting-assistant-ai-debug-logs-${safeFilePart(new Date().toISOString())}`)
+  const targetDir = path.join(result.filePaths[0], `hearcue-ai-debug-logs-${safeFilePart(new Date().toISOString())}`)
   await cp(root, targetDir, { recursive: true, force: true })
   return { ok: true, exportPath: targetDir, logRoot: root }
 }
 
 const clearAiDebugLogs = async (_payload?: AiDebugLogClearRequest) => {
+  if (activeStreamControllers.size) return { ok: false, error: '请等待模型回复完成，再清理记录。' }
+  await meetingStore.drain()
+  const meetings = await meetingStore.request({ operation: 'list' })
+  if (!meetings.ok) return { ok: false, error: meetings.error }
+  if (meetings.records?.some(record => record.state === 'recording' || record.notesStatus === 'generating')) {
+    return { ok: false, error: '请先停止录音并等待纪要生成完成，再清理记录。' }
+  }
   const root = getAiDebugLogRoot()
   await rm(root, { recursive: true, force: true })
   await ensureAiDebugLogDirs()
@@ -1024,22 +1333,385 @@ const clearAiDebugLogs = async (_payload?: AiDebugLogClearRequest) => {
   return { ok: true, logRoot: root }
 }
 
+const normalizeBailianAsrPayload = (payload: BailianAsrStartRequest) => {
+  const requestId = payload?.requestId?.trim()
+  const apiKey = payload?.apiKey?.trim()
+  const workspaceId = payload?.workspaceId?.trim()
+  const region: BailianRegion = payload?.region === 'ap-southeast-1'
+    ? 'ap-southeast-1'
+    : 'cn-beijing'
+
+  if (!requestId) throw new Error('Missing Bailian ASR requestId')
+  if (!apiKey) throw new Error('Missing Bailian API Key')
+  if (!workspaceId) throw new Error('Missing Bailian Workspace ID')
+  if (!/^[a-zA-Z0-9-]+$/.test(workspaceId)) {
+    throw new Error('Invalid Bailian Workspace ID')
+  }
+
+  return {
+    ...payload,
+    requestId,
+    apiKey,
+    workspaceId,
+    region,
+    model: payload.model?.trim() || BAILIAN_ASR_MODEL,
+    vocabularyId: payload.vocabularyId?.trim() || '',
+    contextText: payload.contextText?.trim().slice(0, 400) || '',
+    maxSentenceSilenceMs: Math.max(200, Math.min(6000, Math.round(Number(payload.maxSentenceSilenceMs) || 1300))),
+  }
+}
+
+const getBailianAsrEndpoint = (payload: ReturnType<typeof normalizeBailianAsrPayload>) =>
+  `wss://${payload.workspaceId}.${payload.region}.maas.aliyuncs.com/api-ws/v1/inference`
+
+const normalizeBailianAsrError = (
+  rawMessage: unknown,
+  payload: ReturnType<typeof normalizeBailianAsrPayload>,
+) => {
+  const message = String(rawMessage || '百炼语音识别任务失败')
+  if (/url error|check url/i.test(message)) {
+    return `百炼拒绝了语音服务地址。请确认 API Key、Workspace ID 与地域属于同一业务空间（当前地域：${payload.region}）。服务端原始错误：${message}`
+  }
+  return message
+}
+
+const buildBailianRunTask = (session: BailianAsrSession) => {
+  const payload = normalizeBailianAsrPayload(session.payload)
+  const parameters: Record<string, unknown> = {
+    format: 'pcm',
+    sample_rate: 16000,
+    semantic_punctuation_enabled: false,
+    max_sentence_silence: payload.maxSentenceSilenceMs,
+    heartbeat: true,
+  }
+  if (payload.vocabularyId) {
+    parameters.vocabulary_id = payload.vocabularyId
+  }
+
+  return {
+    header: {
+      action: 'run-task',
+      task_id: session.taskId,
+      streaming: 'duplex',
+    },
+    payload: {
+      task_group: 'audio',
+      task: 'asr',
+      function: 'recognition',
+      model: payload.model,
+      parameters,
+      input: payload.contextText
+        ? {
+            context: [{
+              role: 'user',
+              content: [{ type: 'input_text', text: payload.contextText }],
+            }],
+          }
+        : {},
+    },
+  }
+}
+
+const emitBailianAsrEvent = (session: BailianAsrSession, event: Omit<BailianAsrEvent, 'requestId'>) => {
+  if (!session.sender.isDestroyed()) {
+    session.sender.send('bailian-asr-event', {
+      requestId: session.requestId,
+      ...event,
+    } satisfies BailianAsrEvent)
+  }
+}
+
+const flushBailianQueuedAudio = (session: BailianAsrSession) => {
+  if (!session.socket || session.socket.readyState !== WebSocket.OPEN || !session.taskStarted) return
+  for (const chunk of session.queuedAudio) {
+    session.socket.send(chunk)
+  }
+  session.queuedAudio = []
+  session.queuedAudioBytes = 0
+}
+
+const closeBailianAsrSession = (session: BailianAsrSession, sendFinish: boolean) => {
+  if (sendFinish && session.finishing) return
+  const socket = session.socket
+  if (sendFinish && socket?.readyState === WebSocket.OPEN && session.taskStarted) {
+    session.finishing = true
+    socket.send(JSON.stringify({
+      header: {
+        action: 'finish-task',
+        task_id: session.taskId,
+        streaming: 'duplex',
+      },
+      payload: { input: {} },
+    }))
+    setTimeout(() => {
+      if (!session.stopped) {
+        closeBailianAsrSession(session, false)
+      }
+    }, 1500)
+    return
+  }
+
+  session.stopped = true
+  if (session.reconnectTimer) {
+    clearTimeout(session.reconnectTimer)
+    session.reconnectTimer = null
+  }
+  if (socket && socket.readyState === WebSocket.OPEN) {
+    socket.close()
+  } else if (socket?.readyState === WebSocket.CONNECTING) {
+    socket.terminate()
+  }
+  activeBailianAsrSessions.delete(session.requestId)
+}
+
+const connectBailianAsrSession = (session: BailianAsrSession) => {
+  if (session.stopped || session.finishing || session.sender.isDestroyed()) return
+
+  const payload = normalizeBailianAsrPayload(session.payload)
+  session.taskId = randomUUID().replace(/-/g, '')
+  session.taskStarted = false
+  emitBailianAsrEvent(session, {
+    type: session.reconnectAttempts > 0 ? 'reconnecting' : 'connecting',
+    attempt: session.reconnectAttempts,
+  })
+
+  const socket = new WebSocket(getBailianAsrEndpoint(payload), {
+    headers: {
+      Authorization: `Bearer ${payload.apiKey}`,
+      'X-DashScope-WorkSpace': payload.workspaceId,
+      'User-Agent': `Hearcue/${app.getVersion()}`,
+    },
+    handshakeTimeout: 10_000,
+  })
+  session.socket = socket
+  let socketError = ''
+
+  socket.on('open', () => {
+    if (session.stopped || session.finishing || socket !== session.socket) return
+    socket.send(JSON.stringify(buildBailianRunTask(session)))
+  })
+
+  socket.on('message', (raw: RawData, isBinary: boolean) => {
+    if (isBinary || session.stopped || socket !== session.socket) return
+    try {
+      const response = JSON.parse(raw.toString())
+      const eventName = String(response?.header?.event || '')
+      if (eventName === 'task-started') {
+        session.taskStarted = true
+        session.reconnectAttempts = 0
+        emitBailianAsrEvent(session, { type: 'ready' })
+        flushBailianQueuedAudio(session)
+        return
+      }
+      if (eventName === 'result-generated') {
+        const sentence = response?.payload?.output?.sentence
+        if (sentence?.heartbeat) return
+        const text = String(sentence?.text || '').trim()
+        if (!text) return
+        emitBailianAsrEvent(session, {
+          type: 'result',
+          text,
+          isFinal: Boolean(sentence?.sentence_end),
+          sentenceId: sentence?.sentence_id == null ? undefined : Number(sentence.sentence_id),
+          usageDuration: Number(response?.payload?.usage?.duration || 0),
+        })
+        return
+      }
+      if (eventName === 'task-finished') {
+        emitBailianAsrEvent(session, { type: 'finished' })
+        closeBailianAsrSession(session, false)
+        return
+      }
+      if (eventName === 'task-failed') {
+        const errorMessage = normalizeBailianAsrError(response?.header?.error_message, payload)
+        emitBailianAsrEvent(session, {
+          type: 'error',
+          error: errorMessage,
+          errorCode: String(response?.header?.error_code || ''),
+        })
+        closeBailianAsrSession(session, false)
+      }
+    } catch (error: any) {
+      console.error('Failed to parse Bailian ASR response:', error)
+    }
+  })
+
+  socket.on('unexpected-response', (_request, response) => {
+    socketError = `百炼语音服务握手失败：HTTP ${response.statusCode} ${response.statusMessage || ''}`.trim()
+    response.resume()
+    socket.terminate()
+  })
+
+  socket.on('error', (error) => {
+    socketError ||= error?.message || '百炼语音服务连接错误'
+  })
+
+  socket.on('close', (code, reason) => {
+    if (socket !== session.socket || session.stopped) return
+    session.taskStarted = false
+    session.socket = null
+
+    if (session.finishing) {
+      closeBailianAsrSession(session, false)
+      return
+    }
+
+    if (session.reconnectAttempts < BAILIAN_ASR_MAX_RECONNECTS) {
+      session.reconnectAttempts += 1
+      const delayMs = 750 * (2 ** (session.reconnectAttempts - 1))
+      emitBailianAsrEvent(session, {
+        type: 'reconnecting',
+        attempt: session.reconnectAttempts,
+        error: socketError || `连接已关闭（${code}${reason.length ? `: ${reason.toString()}` : ''}）`,
+      })
+      session.reconnectTimer = setTimeout(() => {
+        session.reconnectTimer = null
+        connectBailianAsrSession(session)
+      }, delayMs)
+      return
+    }
+
+    emitBailianAsrEvent(session, {
+      type: 'error',
+      error: socketError || `百炼语音服务连接已断开（${code}）`,
+    })
+    closeBailianAsrSession(session, false)
+  })
+}
+
+const testBailianAsrConnection = async (rawPayload: BailianAsrStartRequest) => {
+  const payload = normalizeBailianAsrPayload(rawPayload)
+  const taskId = randomUUID().replace(/-/g, '')
+
+  return await new Promise<{ ok: boolean; detail?: string; error?: string }>((resolve) => {
+    let settled = false
+    const socket = new WebSocket(getBailianAsrEndpoint(payload), {
+      headers: {
+        Authorization: `Bearer ${payload.apiKey}`,
+        'X-DashScope-WorkSpace': payload.workspaceId,
+        'User-Agent': `Hearcue/${app.getVersion()}`,
+      },
+      handshakeTimeout: 10_000,
+    })
+    const finish = (result: { ok: boolean; detail?: string; error?: string }) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timeout)
+      if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
+        socket.close()
+      }
+      resolve(result)
+    }
+    const timeout = setTimeout(() => {
+      finish({ ok: false, error: '百炼语音服务连接测试超时' })
+    }, 12_000)
+
+    socket.on('open', () => {
+      const testSession: BailianAsrSession = {
+        requestId: payload.requestId,
+        ownerId: 0,
+        sender: null as unknown as Electron.WebContents,
+        payload,
+        socket,
+        taskId,
+        taskStarted: false,
+        stopped: false,
+        finishing: false,
+        reconnectAttempts: 0,
+        reconnectTimer: null,
+        queuedAudio: [],
+        queuedAudioBytes: 0,
+      }
+      socket.send(JSON.stringify(buildBailianRunTask(testSession)))
+    })
+    socket.on('message', (raw: RawData, isBinary: boolean) => {
+      if (isBinary) return
+      try {
+        const response = JSON.parse(raw.toString())
+        const eventName = String(response?.header?.event || '')
+        if (eventName === 'task-started') {
+          socket.send(JSON.stringify({
+            header: {
+              action: 'finish-task',
+              task_id: taskId,
+              streaming: 'duplex',
+            },
+            payload: { input: {} },
+          }))
+          finish({ ok: true, detail: '百炼 Fun-ASR 连接成功，任务已正常启动' })
+        } else if (eventName === 'task-failed') {
+          finish({ ok: false, error: normalizeBailianAsrError(response?.header?.error_message, payload) })
+        }
+      } catch {
+        // Wait for a valid task event.
+      }
+    })
+    socket.on('unexpected-response', (_request, response) => {
+      response.resume()
+      finish({ ok: false, error: `百炼语音服务握手失败：HTTP ${response.statusCode} ${response.statusMessage || ''}`.trim() })
+    })
+    socket.on('error', (error) => {
+      finish({ ok: false, error: error?.message || '百炼语音服务连接错误' })
+    })
+  })
+}
+
+function protectWindowFromCapture(targetWindow: BrowserWindow) {
+  if (process.platform !== 'win32' && process.platform !== 'darwin') return
+
+  try {
+    targetWindow.setContentProtection(true)
+    // Electron 29 has no status getter; record the request, not capture success.
+    void appendAiDebugEvent({
+      type: 'window-capture-protection',
+      platform: process.platform,
+      requested: true,
+    }).catch((error) => console.error('Failed to log capture protection:', error))
+  } catch (error) {
+    console.error('Failed to enable window capture protection:', error)
+    void appendAiDebugEvent({
+      type: 'window-capture-protection-error',
+      platform: process.platform,
+      error: error instanceof Error ? error.message : String(error),
+    }).catch((logError) => console.error('Failed to log capture protection:', logError))
+  }
+}
+
 function createWindow() {
+  overlayModeActive = false
+  homeWindow = undefined
   win = new BrowserWindow({
-    title: '网络会议助手',
+    title: build.productName,
     width: 1200,
     height: 800,
+    show: false,
+    frame: false,
+    titleBarStyle: 'hidden',
+    backgroundColor: '#06111d',
     autoHideMenuBar: true,
     webPreferences: {
       preload,
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: false,
-      webSecurity: false,
     },
   })
   win.setMenu(null)
   win.setMenuBarVisibility(false)
+  win.webContents.on('will-navigate', event => event.preventDefault())
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) {
+      void shell.openExternal(url).catch(() => console.warn('无法打开外部链接'))
+    }
+    return { action: 'deny' }
+  })
+
+  // Apply protection before the first visible frame, in both window modes.
+  protectWindowFromCapture(win)
+  const createdWindow = win
+  createdWindow.once('ready-to-show', () => {
+    if (!createdWindow.isDestroyed()) createdWindow.show()
+  })
 
   if (url) {
     win.loadURL(url)
@@ -1069,6 +1741,17 @@ function createWindow() {
     })
   })
 
+  createdWindow.once('closed', () => {
+    unregisterOverlayShortcuts()
+    for (const controller of activeStreamControllers.values()) controller.abort()
+    activeStreamControllers.clear()
+    closeAllLocalAsrSessions()
+    for (const session of activeBailianAsrSessions.values()) closeBailianAsrSession(session, false)
+    if (win === createdWindow) win = null
+  })
+}
+
+function registerWindowIpc() {
   ipcMain.handle('get-sources', async () => {
     const sources = await desktopCapturer.getSources({
       types: ['window', 'screen'],
@@ -1102,14 +1785,15 @@ function createWindow() {
           types: ['screen', 'window'],
           thumbnailSize: { width: 2560, height: 1440 },
         })
-        const source = sources.find((item) => item.id === requestedSourceId) || sources[0]
+        const source = requestedSourceId ? sources.find(item => item.id === requestedSourceId) : sources[0]
 
         if (!source) {
+          const reason = requestedSourceId ? '所选屏幕或窗口已不可用，请刷新来源并重新选择' : '未发现可截取的屏幕或窗口'
           await logCaptureFailure({
-            reason: 'No screen or window source found',
+            reason,
             requestedSourceId,
           })
-          return { ok: false, error: 'No screen or window source found' }
+          return { ok: false, error: reason }
         }
         if (source.thumbnail.isEmpty()) {
           await logCaptureFailure({
@@ -1278,7 +1962,7 @@ function createWindow() {
           signal: controller.signal,
           headers: {
             'Accept': 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8',
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) NetworkMeetingAssistant/1.0 Safari/537.36',
+            'User-Agent': `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Hearcue/${app.getVersion()} Safari/537.36`,
           },
         })
 
@@ -1355,6 +2039,27 @@ function createWindow() {
 
   ipcMain.handle('get-platform', () => process.platform)
 
+  ipcMain.handle('window-control', (_event, action: 'minimize' | 'maximize' | 'close') => {
+    if (!win) return { ok: false, error: 'Window is not available' }
+    if (action === 'minimize') {
+      win.minimize()
+      return { ok: true }
+    }
+    if (action === 'maximize') {
+      if (win.isMaximized()) {
+        win.unmaximize()
+      } else {
+        win.maximize()
+      }
+      return { ok: true }
+    }
+    if (action === 'close') {
+      win.close()
+      return { ok: true }
+    }
+    return { ok: false, error: 'Unknown window action' }
+  })
+
   ipcMain.handle('get-runtime-info', () => ({
     platform: process.platform,
     isPackaged: app.isPackaged,
@@ -1421,19 +2126,106 @@ function createWindow() {
     }
   })
 
-  ipcMain.on('toggle-overlay', (_event, isOverlay) => {
-    if (!win) return
+  ipcMain.handle('test-bailian-asr-connection', async (_event, payload: BailianAsrStartRequest) => {
+    try {
+      return await testBailianAsrConnection({
+        ...payload,
+        requestId: payload?.requestId || randomUUID(),
+      })
+    } catch (error: any) {
+      return { ok: false, error: error?.message || '百炼语音服务连接测试失败' }
+    }
+  })
 
-    if (isOverlay) {
-      win.setAlwaysOnTop(true, 'screen-saver')
-      win.setVisibleOnAllWorkspaces(true)
-      win.setOpacity(0.9)
+  ipcMain.on('bailian-asr-start', (event, rawPayload: BailianAsrStartRequest) => {
+    try {
+      const payload = normalizeBailianAsrPayload(rawPayload)
+      const existing = activeBailianAsrSessions.get(payload.requestId)
+      if (existing) {
+        closeBailianAsrSession(existing, false)
+      }
+      const asrSession: BailianAsrSession = {
+        requestId: payload.requestId,
+        ownerId: event.sender.id,
+        sender: event.sender,
+        payload,
+        socket: null,
+        taskId: '',
+        taskStarted: false,
+        stopped: false,
+        finishing: false,
+        reconnectAttempts: 0,
+        reconnectTimer: null,
+        queuedAudio: [],
+        queuedAudioBytes: 0,
+      }
+      activeBailianAsrSessions.set(payload.requestId, asrSession)
+      connectBailianAsrSession(asrSession)
+    } catch (error: any) {
+      if (!event.sender.isDestroyed()) {
+        event.sender.send('bailian-asr-event', {
+          requestId: rawPayload?.requestId || '',
+          type: 'error',
+          error: error?.message || '无法启动百炼语音识别',
+        } satisfies BailianAsrEvent)
+      }
+    }
+  })
+
+  ipcMain.on('bailian-asr-audio', (event, payload: BailianAsrAudioRequest) => {
+    const requestId = payload?.requestId?.trim()
+    const asrSession = requestId ? activeBailianAsrSessions.get(requestId) : undefined
+    if (!asrSession || asrSession.ownerId !== event.sender.id || asrSession.stopped || asrSession.finishing || !payload?.audio) return
+
+    const view = payload.audio instanceof Uint8Array
+      ? payload.audio
+      : new Uint8Array(payload.audio)
+    const chunk = Buffer.from(view.buffer, view.byteOffset, view.byteLength)
+
+    if (asrSession.socket?.readyState === WebSocket.OPEN && asrSession.taskStarted) {
+      asrSession.socket.send(chunk)
       return
     }
 
+    asrSession.queuedAudio.push(Buffer.from(chunk))
+    asrSession.queuedAudioBytes += chunk.byteLength
+    while (
+      asrSession.queuedAudioBytes > BAILIAN_ASR_MAX_QUEUED_AUDIO_BYTES &&
+      asrSession.queuedAudio.length > 1
+    ) {
+      const discarded = asrSession.queuedAudio.shift()
+      asrSession.queuedAudioBytes -= discarded?.byteLength || 0
+    }
+  })
+
+  ipcMain.on('bailian-asr-stop', (event, payload: BailianAsrStopRequest) => {
+    const requestId = payload?.requestId?.trim()
+    const asrSession = requestId ? activeBailianAsrSessions.get(requestId) : undefined
+    if (!asrSession || asrSession.ownerId !== event.sender.id) return
+    closeBailianAsrSession(asrSession, true)
+  })
+
+  ipcMain.on('toggle-overlay', (event, isOverlay, shortcuts: unknown) => {
+    if (!win) return
+
+    if (overlayModeActive === (isOverlay === true)) return
+    overlayModeActive = isOverlay === true
+    switchWindowLayout(win, overlayModeActive)
+    if (overlayModeActive) {
+      const unavailable = registerOverlayShortcuts(shortcuts)
+      if (unavailable.length) event.sender.send('overlay-shortcut-error', unavailable)
+      win.setAlwaysOnTop(true, 'screen-saver')
+      win.setVisibleOnAllWorkspaces(true)
+      win.setOpacity(0.9)
+      protectWindowFromCapture(win)
+      return
+    }
+
+    unregisterOverlayShortcuts()
     win.setAlwaysOnTop(false)
     win.setVisibleOnAllWorkspaces(false)
     win.setOpacity(1.0)
+    protectWindowFromCapture(win)
   })
 
   ipcMain.handle('list-provider-models', async (_event, payload: ProviderModelsRequest) => {
@@ -1449,15 +2241,162 @@ function createWindow() {
     }
   })
 
+  ipcMain.handle('deepseek-asr', async (_event, payload: { apiKey: string; wav: ArrayBuffer }) => {
+    try {
+      if (!payload?.apiKey?.trim()) throw new Error('请先填写 DeepSeek API Key')
+      if (!(payload.wav instanceof ArrayBuffer) || payload.wav.byteLength < 44 || payload.wav.byteLength > 8 * 1024 * 1024) throw new Error('语音文件无效或超过 8 MiB 限制')
+      const form = new FormData()
+      form.append('file', new Blob([payload.wav], { type: 'audio/wav' }), 'speech.wav')
+      const response = await session.defaultSession.fetch('https://api.deepseek.com/v1/tools/asr', {
+        method: 'POST', headers: { Authorization: `Bearer ${payload.apiKey.trim()}` }, body: form,
+        signal: AbortSignal.timeout(60000),
+      })
+      if (!response.ok) {
+        const labels: Record<number, string> = {
+          400: '音频格式无效', 401: 'API Key 无效或已失效', 402: '账户余额不足', 403: '没有语音识别权限',
+          413: '音频超过大小限制', 429: '请求过于频繁', 503: '服务繁忙，请稍后重试', 504: '识别超时',
+        }
+        throw new Error(`DeepSeek 语音识别失败：${labels[response.status] || '服务请求失败'}（HTTP ${response.status}）`)
+      }
+      const data = await response.json() as { text?: unknown }
+      if (typeof data.text !== 'string') throw new Error('DeepSeek 未返回有效的识别文本')
+      return { ok: true, text: data.text }
+    } catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) } }
+  })
+
   ipcMain.handle('proxy-llm-request', async (_event, payload: ProxyLLMRequest) => {
     return await requestLLM(payload || ({} as ProxyLLMRequest))
+  })
+
+  ipcMain.handle('preconnect-llm-provider', async (_event, payload: LLMPreconnectRequest) => {
+    const startedAtMs = Date.now()
+    const endpoint = getLLMEndpoint({
+      provider: payload?.provider,
+      apiKey: '',
+      operation: 'chat',
+    }, true)
+
+    if (!endpoint) {
+      return { ok: false, error: 'Unsupported provider' }
+    }
+
+    try {
+      const endpointUrl = new URL(endpoint)
+      const dnsStartedAtMs = Date.now()
+      const resolvePromise = session.defaultSession.resolveHost(endpointUrl.hostname)
+        .then(() => Date.now() - dnsStartedAtMs)
+        .catch(() => undefined)
+
+      session.defaultSession.preconnect({ url: endpoint, numSockets: 1 })
+
+      let gatewayWarmed = false
+      if (payload?.provider === 'siliconflow' && payload.apiKey?.trim()) {
+        const modelsEndpoint = getLLMEndpoint({
+          provider: 'siliconflow',
+          apiKey: '',
+          operation: 'models',
+        })
+        const response = await fetchWithTimeout(modelsEndpoint, {
+          method: 'GET',
+          headers: getLLMRequestHeaders('siliconflow', payload.apiKey.trim()),
+        }, 10000)
+        await response.arrayBuffer()
+        gatewayWarmed = response.ok
+
+        if (!response.ok) {
+          return {
+            ok: false,
+            endpoint,
+            gatewayWarmed,
+            durationMs: Date.now() - startedAtMs,
+            error: `SiliconFlow gateway warm-up failed: ${response.status} ${response.statusText}`,
+          }
+        }
+      }
+
+      const dnsMs = await resolvePromise
+      return {
+        ok: true,
+        endpoint,
+        gatewayWarmed,
+        dnsMs,
+        durationMs: Date.now() - startedAtMs,
+      }
+    } catch (error: any) {
+      return {
+        ok: false,
+        endpoint,
+        gatewayWarmed: false,
+        durationMs: Date.now() - startedAtMs,
+        error: error?.message || 'Failed to preconnect model provider',
+      }
+    }
+  })
+
+  ipcMain.handle('warmup-llm-model', async (_event, payload: LLMModelWarmupRequest) => {
+    const provider = payload?.provider
+    const apiKey = payload?.apiKey?.trim() || ''
+    const model = payload?.model?.trim() || ''
+    if (provider !== 'siliconflow') {
+      return { ok: false, error: 'Strong warm-up is currently only supported for SiliconFlow' }
+    }
+    if (!apiKey || !model) {
+      return { ok: false, error: 'Missing SiliconFlow API key or model' }
+    }
+
+    const warmupKey = createHash('sha256')
+      .update(`${provider}\u0000${model}\u0000${apiKey}`)
+      .digest('hex')
+    const activeWarmup = activeModelWarmups.get(warmupKey)
+    if (activeWarmup) return await activeWarmup
+
+    const warmupPromise = (async () => {
+      const startedAtMs = Date.now()
+      const result = await requestLLM({
+        provider: 'siliconflow',
+        operation: 'chat',
+        apiKey,
+        method: 'POST',
+        body: {
+          model,
+          messages: [{ role: 'user', content: '请只回复：好' }],
+          stream: false,
+          max_tokens: 1,
+          ...(/(?:^|\/)GLM-5\.2(?:$|[-/])/i.test(model) ? { enable_thinking: false } : {}),
+        },
+        timeoutMs: 45000,
+        retries: 0,
+      })
+      const durationMs = Date.now() - startedAtMs
+      if (result.ok) {
+        return { ok: true, cached: false, model, durationMs }
+      }
+      return {
+        ok: false,
+        cached: false,
+        model,
+        durationMs,
+        error: result.error || 'SiliconFlow model warm-up failed',
+        errorDetail: result.errorDetail,
+      }
+    })()
+
+    activeModelWarmups.set(warmupKey, warmupPromise)
+    try {
+      return await warmupPromise
+    } finally {
+      activeModelWarmups.delete(warmupKey)
+    }
   })
 
   ipcMain.on('proxy-llm-stream', async (event, payload: ProxyLLMStreamRequest) => {
     const sender = event.sender
     const { requestId, apiKey, body } = payload || ({} as ProxyLLMStreamRequest)
     const channel = 'proxy-llm-stream-event'
-    const emit = (data: Record<string, unknown>) => sender.send(channel, { requestId, ...data })
+    const emit = (data: Record<string, unknown>) => {
+      if (!sender.isDestroyed()) sender.send(channel, { requestId, ...data })
+    }
+    const proxyStartedAtMs = Date.now()
     const endpoint = getLLMEndpoint(payload || ({} as ProxyLLMStreamRequest), true)
     const timeoutMs = Math.max(5000, Math.min(Number(payload?.timeoutMs || DEFAULT_LLM_TIMEOUT_MS), 180000))
     const retries = Math.max(0, Math.min(Number(payload?.retries ?? DEFAULT_LLM_RETRIES), 2))
@@ -1477,16 +2416,23 @@ function createWindow() {
 
     let chunksStarted = false
     let lastError: any = null
+    let responseHeadersAtMs = 0
+    let firstChunkAtMs = 0
+    let attempts = 0
+    const getStreamTiming = (): LLMStreamTiming => ({
+      responseHeadersMs: responseHeadersAtMs ? responseHeadersAtMs - proxyStartedAtMs : undefined,
+      firstChunkMs: firstChunkAtMs ? firstChunkAtMs - proxyStartedAtMs : undefined,
+      totalMs: Date.now() - proxyStartedAtMs,
+      attempts,
+    })
     for (let attempt = 0; attempt <= retries; attempt += 1) {
+      attempts = attempt + 1
       const controller = new AbortController()
       activeStreamControllers.set(requestId, controller)
       try {
         const response = await fetchWithTimeout(endpoint, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${apiKey.trim()}`,
-          },
+          headers: getLLMRequestHeaders(payload.provider, apiKey.trim(), true),
           body: JSON.stringify(body ?? {}),
         }, timeoutMs, controller)
 
@@ -1507,8 +2453,11 @@ function createWindow() {
             return
           }
           await sleep(500 * (attempt + 1))
+          if (activeStreamControllers.get(requestId) !== controller || sender.isDestroyed()) return
           continue
         }
+
+        responseHeadersAtMs = Date.now()
 
         if (!response.body) {
           emit({ type: 'error', error: normalizeProxyError({ message: 'No response body', provider: payload.provider, endpoint, status: response.status, statusText: response.statusText }) })
@@ -1520,8 +2469,14 @@ function createWindow() {
         while (true) {
           const { done, value } = await reader.read()
           if (value) {
+            const isFirstChunk = !firstChunkAtMs
+            if (isFirstChunk) firstChunkAtMs = Date.now()
             chunksStarted = true
-            emit({ type: 'chunk', chunk: decoder.decode(value, { stream: !done }) })
+            emit({
+              type: 'chunk',
+              chunk: decoder.decode(value, { stream: !done }),
+              ...(isFirstChunk ? { timing: getStreamTiming() } : {}),
+            })
           }
           if (done) {
             const tail = decoder.decode()
@@ -1530,9 +2485,17 @@ function createWindow() {
           }
         }
 
-        emit({ type: 'done', status: response.status, statusText: response.statusText, provider: payload.provider, providerLabel: getProviderLabel(payload.provider) })
+        emit({
+          type: 'done',
+          status: response.status,
+          statusText: response.statusText,
+          provider: payload.provider,
+          providerLabel: getProviderLabel(payload.provider),
+          timing: getStreamTiming(),
+        })
         return
       } catch (error: any) {
+        if (activeStreamControllers.get(requestId) !== controller || sender.isDestroyed()) return
         const causeMessage = error?.cause?.message || error?.cause?.code || ''
         const message = error?.name === 'AbortError'
           ? 'Request canceled or timed out'
@@ -1551,6 +2514,7 @@ function createWindow() {
           return
         }
         await sleep(500 * (attempt + 1))
+        if (activeStreamControllers.get(requestId) !== controller || sender.isDestroyed()) return
       } finally {
         if (activeStreamControllers.get(requestId) === controller) {
           activeStreamControllers.delete(requestId)
@@ -1572,35 +2536,63 @@ function createWindow() {
   })
 }
 
-function registerOverlayShortcuts() {
-  for (const shortcut of OVERLAY_SHORTCUTS) {
-    globalShortcut.register(shortcut.accelerator, () => {
-      win?.webContents.send('overlay-shortcut', shortcut.action)
-    })
+function unregisterOverlayShortcuts() {
+  for (const key of registeredOverlayKeys) globalShortcut.unregister(key)
+  registeredOverlayKeys.clear()
+}
+
+function registerOverlayShortcuts(shortcuts: unknown) {
+  const bindings = validShortcuts(shortcuts) ? shortcuts : defaultShortcuts
+  const unavailable: string[] = []
+  let lastCaptureKey = 0
+  for (const { id } of overlayActions) {
+    const key = bindings[id]
+    try {
+      const registered = globalShortcut.register(key, () => {
+        if (id === 'toggle-capture') {
+          const now = Date.now()
+          const repeated = now - lastCaptureKey < 600
+          lastCaptureKey = now
+          if (repeated) return
+        }
+        win?.webContents.send('overlay-shortcut', id)
+      })
+      if (registered) registeredOverlayKeys.add(key)
+      else unavailable.push(key)
+    } catch {
+      unavailable.push(key)
+    }
   }
+  return unavailable
 }
 
 app.whenReady().then(() => {
+  protocol.handle('hearcue-audio', request => playAudio(meetingRoot, request))
+  ipcMain.handle('meeting-request', async (event, request) => {
+    const result = await meetingStore.request(request)
+    if (result.ok && !event.sender.isDestroyed()) {
+      if (request.operation === 'begin') event.sender.setBackgroundThrottling(false)
+      if (request.operation === 'end') event.sender.setBackgroundThrottling(true)
+    }
+    return result
+  })
+  registerLocalAsrIpc()
+  registerWindowIpc()
   createWindow()
-  registerOverlayShortcuts()
+  app.on('activate', () => {
+    if (!win) createWindow()
+  })
   writeAppSessionLog('started').catch((error) => {
     console.error('Failed to write app session start log:', error)
   })
 
-  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
-    if (permission === 'media' || permission === 'display-capture') {
-      callback(true)
-      return
-    }
-
-    callback(false)
+  const isMediaPermission = (permission: string) => permission === 'media' || permission === 'display-capture'
+  session.defaultSession.setPermissionRequestHandler((contents, permission, callback) => {
+    callback(contents === win?.webContents && isMediaPermission(permission))
   })
 
-  session.defaultSession.setPermissionCheckHandler((_webContents, permission) => {
-    if (permission === 'media' || permission === 'display-capture') {
-      return true
-    }
-    return false
+  session.defaultSession.setPermissionCheckHandler((contents, permission) => {
+    return contents === win?.webContents && isMediaPermission(permission)
   })
 
   session.defaultSession.setDisplayMediaRequestHandler((_request, callback) => {
@@ -1626,6 +2618,10 @@ app.whenReady().then(() => {
 })
 
 app.on('will-quit', () => {
+  closeAllLocalAsrSessions()
+  for (const asrSession of activeBailianAsrSessions.values()) {
+    closeBailianAsrSession(asrSession, false)
+  }
   writeAppSessionLog('ended').catch((error) => {
     console.error('Failed to write app session end log:', error)
   })

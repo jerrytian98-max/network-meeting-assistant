@@ -1,0 +1,126 @@
+.overlay-container {
+  width: 100%;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  padding: 9px;
+  gap: 7px;
+  background: var(--glass);
+  -webkit-app-region: drag;
+}
+.overlay-container > * { -webkit-app-region: no-drag; }
+.shortcut-warning { font-size: .83rem; color: var(--warn); }
+.overlay-result {
+  flex: 1;
+  min-height: 0;
+  padding: 15px 18px;
+  border: 1px solid var(--border);
+  border-radius: 15px;
+  background: var(--surface);
+  box-shadow: var(--shadow-control);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  line-height: 1.7;
+}
+.overlay-result, .overlay-suggestion-entry, .overlay-scroll-spacer { overflow-anchor: none; }
+.overlay-scroll-spacer { width: 1px; height: 100%; pointer-events: none; }
+.overlay-empty { display: grid; place-items: center; height: 100%; color: var(--text-dim); }
+.overlay-waiting-spinner {
+  display: inline-block;
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--border-line);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin .85s linear infinite;
+}
+@keyframes spin { to { transform: rotate(1turn); } }
+.overlay-status-line, .overlay-topbar, .overlay-manual-form, .overlay-actions, .overlay-thinking-toggle {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 7px;
+}
+.overlay-container button {
+  padding: 5px 9px;
+  min-height: 30px;
+  font-size: .84rem;
+  gap: 5px;
+}
+.overlay-container .ui-icon { width: 15px; height: 15px; }
+.overlay-capture-button { flex: none; min-width: 94px; color: var(--accent-hover); }
+.overlay-status-line .overlay-speech-status {
+  flex: 1;
+  min-width: 0;
+  justify-content: flex-start;
+  padding: 4px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  color: var(--text);
+  font-size: .91rem;
+}
+.overlay-speech-status:hover { background: var(--hover); }
+.overlay-latest { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.overlay-speech-status .ui-icon { margin-left: auto; color: var(--text-muted); transform: rotate(180deg); }
+.overlay-speech-status[aria-expanded="true"] .ui-icon { transform: none; }
+.overlay-speech-status .recording-indicator { margin-right: 4px; }
+.overlay-speech-status .recording-warning { margin-right: 10px; }
+.speech-source-status { font-size: .83rem; overflow: auto; max-height: 3em; overflow-wrap: anywhere; }
+.overlay-transcript {
+  flex: 0 1 32dvh;
+  min-height: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+  padding: 10px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  font-size: .91rem;
+}
+.overlay-transcript .transcript-line:last-child { margin-bottom: 0; }
+.overlay-end { flex: none; }
+.overlay-manual-form:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.overlay-manual-form {
+  flex: 1;
+  border-radius: 13px;
+  padding: 3px 4px 3px 10px;
+  border: 1px solid var(--border-line);
+  background: var(--surface);
+  gap: 3px;
+}
+.overlay-manual-form input[type="text"] { border: 0; background: transparent; padding: 0; font-size: .89rem; outline: none; }
+.overlay-manual-form button {
+  flex: none;
+  width: 26px;
+  min-height: 26px;
+  border-radius: 50%;
+  padding: 0;
+  background: var(--action);
+  color: var(--on-action);
+}
+.overlay-actions { flex: none; }
+.overlay-thinking-toggle { white-space: nowrap; font-size: .82rem; color: var(--text-muted); cursor: pointer; }
+.overlay-thinking-toggle input { margin-right: 3px; }
+@media (min-width: 550px) {
+  .overlay-actions button:not(.overlay-danger-button) .ui-icon { display: none; }
+}
+@media (max-width: 699px) {
+  .overlay-actions:has(.overlay-danger-button, .overlay-thinking-toggle) button span { display: none; }
+  .overlay-actions:has(.overlay-danger-button, .overlay-thinking-toggle) button .ui-icon { display: block; }
+  .overlay-actions { gap: 5px; }
+  .overlay-container { padding: 7px; }
+}
+@media (max-width: 549px) {
+  .overlay-actions button span { display: none; }
+}
+@media (max-width: 460px) {
+  .overlay-end span { display: none; }
+  .overlay-container button { padding-inline: 6px; gap: 3px; }
+  .overlay-thinking-label { display: none; }
+  .overlay-actions, .overlay-topbar { gap: 4px; }
+}
+@media (max-width: 400px) {
+  .overlay-actions button:not(.overlay-danger-button) .ui-icon { display: none; }
+}

@@ -5,7 +5,7 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
-echo "Starting Network Meeting Assistant..."
+echo "Starting Hearcue..."
 
 if [ ! -d node_modules ]; then
   echo "Installing dependencies..."

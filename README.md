@@ -1,115 +1,66 @@
-# 网络会议助手
+# 听弦 · Hearcue
 
-网络会议助手是一款 Electron + React 桌面应用，用于网络会议中的实时语音转写、问题识别、AI 回答建议、网页内容识别、屏幕题目识别和历史记录复盘。
+听弦是一款桌面会议 AI 助手。会中用悬浮窗查看转录、整理发言、分析共享材料；会后按时间点回听，核对纪要和后续事项。
 
-## 核心能力
+[下载 Windows x64 便携版](https://github.com/jerrytian98-max/network-meeting-assistant/releases/latest) · [产品说明](./PRD.md) · [反馈问题](https://github.com/jerrytian98-max/network-meeting-assistant/issues)
 
-- 采集 Windows 系统输出音频，并使用阿里云语音服务实时转写。
-- 将短时间内的后续语句合并为完整问题。
-- 支持 MiniMax 与 OpenAI 模型，统一使用流式输出。
-- 支持手动输入问题并发送给当前模型。
-- 支持截图识别、当前网页识别、URL 抓取和剪贴板全文识别。
-- 支持主界面与悬浮模式。
-- 支持会议背景、议题、个人或团队资料和自定义系统提示词。
-- 保存 AI 对话、截图和启动会话，支持历史记录搜索、命名、导出和清理。
-- 支持本地配置导入与导出。
+![听弦的会议准备首页，包含会议选项和悬浮快捷键](./docs/home.png)
 
-## 技术栈
+## 第一次使用
 
-- Electron 29
-- React 18
-- TypeScript
-- Vite 5
-- 阿里云 NLS
-- OpenAI / MiniMax
-- RecordRTC
+1. 在 Releases 下载 `Hearcue-版本号-windows-x64.zip`，**完整解压**到可写目录，双击 `听弦 · Hearcue.exe`。无需安装 Node.js 或虚拟声卡。GitHub 自动提供的 Source code 是源码，不是便携版。
+2. 在 **设置 → 配置** 选择语音服务。便携版内置本地 Paraformer，中英双语转录无需云端凭证。也可选择百炼 Fun-ASR、阿里云 NLS 或 DeepSeek 语音识别。
+3. 需要 AI 回答、会议纪要或历史问答时，选择回复模型并填入自己的 API Key。支持 MiniMax、OpenAI、OpenRouter、硅基流动、DeepSeek、智谱。**离线转录不等于离线生成回答。**
+4. 在 **会议背景** 填写议程、角色、参考资料，按需调整系统提示词。运行 **启动检查** 前请确认允许播放测试音、检测截图并调用已配置的服务。
+5. 确认参会者同意采集后，选择是否识别自己的发言、保存本机录音。点击 **启动助手** 进入悬浮窗。只想输入问题或分析资料时，选择 **仅打开悬浮窗**，不启动音频采集。
 
-## 项目结构
+## 会议中
 
-```text
-network-meeting-assistant/
-  electron/
-    main.ts              Electron 主进程、截图、模型代理、日志和窗口控制
-    preload.ts           安全 IPC 桥接
-  src/
-    App.tsx              主业务与界面编排
-    components/          转写、回答和状态组件
-    hooks/               本地持久化 hooks
-    lib/                 Markdown 渲染
-    styles/              设计 token
-    index.css            全局界面样式
-    main.tsx             React 入口
-    vite-env.d.ts        IPC 类型定义
-  package.json
-  start_meeting_assistant.bat
-  start_meeting_assistant.command
-```
+首页只负责准备与控制。悬浮窗展示流式回答，点击底部的发言栏可展开最近转录。电脑输出视为对方，麦克风视为自己；本人的发言供参考，不会自动触发回答。多人使用同一音频通道时，不能据此区分每位参会者。
 
-## 本地启动
+| 默认快捷键 | 操作 |
+| --- | --- |
+| F1 | 分析所选屏幕或窗口的截图，需要支持图片的模型 |
+| F2 | 启动、暂停或继续采集，继续时仍为同一场会议 |
+| F3 | 按设置读取剪贴板文字、链接或浏览器画面，分析网页内容 |
+| F4 | 返回首页，不会结束会议。已开启的录音和转录继续，新发言不触发实时 AI 回答 |
 
-Windows：
+在 **设置 → 悬浮模式** 可更换快捷键、选择截图来源和网页识别策略。快捷键只在悬浮窗打开时生效。屏幕共享时请先在接收端核对画面，不保证所有投屏或录制方式都能排除应用窗口。
 
-```powershell
-start_meeting_assistant.bat
-```
+## 结束与回顾
 
-或：
+点击 **结束会议** 后进入 **历史记录 → 会议回放**。可以按名称或日期查找会议，点击转录时间点回听，编辑会议名称、纪要和后续事项。历史问答可限定当前会议或检索多场已结束会议，并从引用跳回原始发言。AI 可能遗漏信息，请以实际转录和录音为准。
 
-```powershell
-npm install
+## 数据与隐私
+
+- 本项目不提供密钥。选择云端转录时会向语音服务发送相应音频。实时 AI、纪要、图片/网页分析和历史问答会向所选模型发送相关材料，可能产生费用。
+- 便携版优先使用程序旁的 `meeting-assistant-data/`，不可写时回退到系统用户目录。升级前先退出程序并备份原数据目录。转发安装包请使用原始 ZIP，不要转发运行过的文件夹。
+- 录音默认保存为本地 WAV，约 115 MB/小时。关闭保存录音不等于停止转录或日志。转录、问答和截图保存在 `ai-debug-logs/`；截图预览也会留下本地文件。
+- 配置导出包含凭证，日志导出可能包含录音和会议材料。请勿把这些文件提交到 GitHub，也不要在 Issue 中粘贴完整调用日志。
+
+## 从源码运行
+
+使用 Node.js 22 和 npm，在仓库目录执行：
+
+```sh
+npm ci
 npm run dev
 ```
 
-macOS：
+也可以使用 `start_meeting_assistant.bat` 或 `start_meeting_assistant.command`。本次提供的成品仅面向 Windows x64；macOS 源码运行需要系统录音、麦克风和屏幕录制权限，实际可用性依系统而定。
 
-```bash
-chmod +x start_meeting_assistant.command
-./start_meeting_assistant.command
-```
+| 命令 | 用途 |
+| --- | --- |
+| `npm test` | 类型检查、语音通道、会议存储和历史检索测试 |
+| `npm run test:desktop` | 增加 Vite 构建和 Electron 桌面回归，使用合成音频和模拟服务 |
+| `npm run build:win-noadmin -- --publish never` | 在 Windows 上生成 x64 便携 ZIP，不上传 |
 
-## 验证命令
+Git 仓库不存放大型模型权重。开发时可在设置里下载到用户目录；若要生成与便携版一样的离线包，打包前按 [模型来源与校验值](./resources/local-asr-model/README.txt) 放置三个原始文件。模型和运行库的许可独立于本项目。
 
-```powershell
-npx tsc --noEmit
-npm run dev
-```
+## 代码入口
 
-只有明确需要发布时才运行：
-
-```powershell
-npm run build
-```
-
-## 本地数据
-
-开发模式使用 Electron 默认用户数据目录。打包后优先使用可执行文件旁的：
-
-```text
-meeting-assistant-data/
-```
-
-其中包含浏览器配置、本地设置、Token 状态和 `ai-debug-logs`。配置和日志可能含敏感信息，不应提交或公开分享。
-
-## 主要界面
-
-- 首次启动检查
-- 配置
-- 系统提示词
-- 会议上下文
-- 历史记录
-- 实时转录
-- AI 回答
-- 屏幕题目识别
-- 网页题目识别
-- 悬浮模式
-
-## 默认回答策略
-
-模型以真实会议参与者的视角回答。简单问题直接简短回答；复杂问题先总结，再按要点展开，并尽量提供场景、取舍、行动和结果等细节。
-
-## 注意事项
-
-- 截图图片输入目前需要 OpenAI 的图像理解模型。
-- 网页文本识别可使用当前选择的 MiniMax 或 OpenAI 模型。
-- macOS 系统输出音频受系统权限和音频设备能力限制。
-- 任何 API Key、访问密钥和会议资料都应仅保存在本机配置中。
+- `src/App.tsx`：会议状态、悬浮窗、语音和模型请求编排。
+- `src/components/`：转录、AI 回答、会议回放、历史问答和设置界面。
+- `src/lib/`：语音通道、混音录音、会议提示词、纪要和检索。
+- `electron/`：窗口管理、系统音频与截图、模型代理、文件存储和音频播放。
+- `scripts/`：自动化测试及可选的本机诊断。真实连通性检查需自行提供配置，可能调用付费服务。

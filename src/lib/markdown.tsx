@@ -42,8 +42,8 @@ const renderInline = (text: string, keyPrefix: string): ReactNode[] => {
         <code
           key={key}
           style={{
-            background: 'rgba(148, 163, 184, 0.18)',
-            color: '#e2e8f0',
+            background: 'var(--accent-soft)',
+            color: 'var(--text)',
             padding: '1px 6px',
             borderRadius: '5px',
             fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
@@ -55,20 +55,20 @@ const renderInline = (text: string, keyPrefix: string): ReactNode[] => {
       )
     } else if (token.startsWith('**') || token.startsWith('__')) {
       nodes.push(
-        <strong key={key} style={{ fontWeight: 700, color: '#f8fafc' }}>
+        <strong key={key} style={{ fontWeight: 700, color: 'var(--text-strong)' }}>
           {token.slice(2, -2)}
         </strong>,
       )
     } else if (token.startsWith('[')) {
       const linkMatch = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(token)
-      if (linkMatch) {
+      if (linkMatch && /^https?:\/\//i.test(linkMatch[2])) {
         nodes.push(
           <a
             key={key}
             href={linkMatch[2]}
             target="_blank"
             rel="noreferrer"
-            style={{ color: '#7dd3fc', textDecoration: 'underline' }}
+            style={{ color: 'var(--accent-hover)', textDecoration: 'underline' }}
           >
             {linkMatch[1]}
           </a>,
@@ -120,14 +120,14 @@ export const renderMarkdown = (text: string, keyPrefix: string): ReactNode[] => 
           style={{
             margin: '10px 0',
             padding: '12px 14px',
-            background: 'rgba(2, 6, 23, 0.7)',
-            border: '1px solid rgba(148, 163, 184, 0.18)',
+            background: 'var(--chat-question-bg)',
+            border: '1px solid var(--chat-question-border)',
             borderRadius: '10px',
             overflowX: 'auto',
             fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
             fontSize: '13px',
             lineHeight: 1.6,
-            color: '#e2e8f0',
+            color: 'var(--text)',
             whiteSpace: 'pre',
           }}
         >
@@ -155,10 +155,10 @@ export const renderMarkdown = (text: string, keyPrefix: string): ReactNode[] => 
                   <th
                     key={`${keyPrefix}-th-${idx}`}
                     style={{
-                      border: '1px solid rgba(148, 163, 184, 0.3)',
+                      border: '1px solid var(--border-strong)',
                       padding: '6px 8px',
                       textAlign: 'left',
-                      background: 'rgba(51, 65, 85, 0.55)',
+                      background: 'var(--surface-elevated)',
                     }}
                   >
                     {renderInline(cell, `${keyPrefix}-th-${idx}`)}
@@ -173,7 +173,7 @@ export const renderMarkdown = (text: string, keyPrefix: string): ReactNode[] => 
                     <td
                       key={`${keyPrefix}-td-${rowIdx}-${colIdx}`}
                       style={{
-                        border: '1px solid rgba(148, 163, 184, 0.22)',
+                        border: '1px solid var(--border-line)',
                         padding: '6px 8px',
                         verticalAlign: 'top',
                       }}

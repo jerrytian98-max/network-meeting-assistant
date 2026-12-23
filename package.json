@@ -1,13 +1,15 @@
 {
   "name": "network-meeting-assistant",
   "private": true,
-  "version": "0.1.0",
-  "description": "Portable Electron assistant for online meetings",
+  "version": "0.1.10",
+  "description": "Hearcue, a real-time AI meeting assistant",
   "author": "Codex",
   "type": "module",
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "vite",
+    "test": "tsc --noEmit && node scripts/test-speech-channels.cjs && node scripts/test-meeting-notes.cjs",
+    "test:desktop": "npm test && vite build && electron scripts/test-dual-speech-ui.mjs",
     "build": "tsc && vite build && electron-builder",
     "build:win-noadmin": "tsc && vite build && electron-builder --win zip",
     "build:win-unpacked": "tsc && vite build && electron-builder --win dir",
@@ -15,8 +17,12 @@
   },
   "build": {
     "appId": "com.networkmeeting.assistant",
-    "productName": "网络会议助手",
+    "productName": "听弦 · Hearcue",
     "asar": true,
+    "asarUnpack": [
+      "node_modules/sherpa-onnx-node/**",
+      "node_modules/sherpa-onnx-*/**"
+    ],
     "directories": {
       "output": "release"
     },
@@ -31,6 +37,12 @@
         "to": "PORTABLE_README.txt"
       }
     ],
+    "extraResources": [
+      {
+        "from": "resources/local-asr-model",
+        "to": "local-asr-model"
+      }
+    ],
     "win": {
       "signAndEditExecutable": false,
       "target": [
@@ -41,19 +53,22 @@
           ]
         }
       ],
-      "artifactName": "${productName}-${version}-${arch}.${ext}"
+      "artifactName": "Hearcue-${version}-windows-${arch}.${ext}"
     }
   },
   "dependencies": {
     "@alicloud/pop-core": "^1.7.13",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
-    "recordrtc": "^5.6.2"
+    "recordrtc": "^5.6.2",
+    "sherpa-onnx-node": "^1.13.4",
+    "ws": "^8.21.1"
   },
   "devDependencies": {
     "@types/react": "^18.2.66",
     "@types/react-dom": "^18.2.22",
     "@types/recordrtc": "^5.6.14",
+    "@types/ws": "^8.18.1",
     "@vitejs/plugin-react": "^4.2.1",
     "electron": "^29.4.6",
     "electron-builder": "^24.13.3",

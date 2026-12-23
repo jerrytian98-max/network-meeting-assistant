@@ -1,21 +1,19 @@
-Network Meeting Assistant portable package
+听弦 · Hearcue  |  会议 AI 助手  |  Windows x64
 
-How to use:
-1. Extract the entire zip file to a normal user-writable folder, for example Desktop or Documents.
-2. Run "网络会议助手.exe".
-3. Do not move only the exe file out of the extracted folder. Keep the whole folder together.
+1. 完整解压到有写入权限的目录。双击“听弦 · Hearcue.exe”，不要只移动 exe 文件。
+2. 打开“设置 → 配置”，填写自己的模型 API Key。需要离线转录时，选择本地 Paraformer。
+   此包已内置中英双语语音模型。云转录、AI 回答、纪要和历史问答需要相应的网络服务及凭证。
+3. 首次使用可在“启动检查”验证连接和音频。检查会播放测试音、尝试截图，可能产生 API 费用。
+4. 确认参会者同意后再转录或录音。首页可单独关闭“保存会议录音”或“识别我的发言”。
+5. “启动助手”进入悬浮窗并开始采集。“仅打开悬浮窗”不会启动音频采集。
+   默认 F1 截图分析，F2 启动/暂停/继续，F3 网页分析，F4 返回首页（不结束会议）。
+   点击发言栏展开转录。请点“结束会议”停止采集，等待录音和转录保存。
+6. 在“历史记录 → 会议回放”回听、查看完整转录、编辑纪要和后续事项，或向 AI 提问。
 
-Portable data:
-- In packaged builds, the app first tries to store settings, browser profile data, tokens, and AI logs in:
-  meeting-assistant-data
-- This folder is created next to "网络会议助手.exe".
-- If the extracted folder is not writable, the app automatically falls back to the Windows user data folder.
+数据安全
+优先写入程序旁的 meeting-assistant-data 文件夹；不可写时回退到系统用户目录。
+配置、录音、截图、日志和会议资料可能含敏感信息。请勿转发运行过的文件夹。
+关闭录音不会关闭转录和日志。使用云服务时，相应的音频、文本或图片将发送到所选服务。
+网页分析可能读取剪贴板文字或链接。屏幕共享时，请先从接收端确认共享范围。
 
-Requirements:
-- Internet access is required for OpenAI, MiniMax, and Aliyun speech recognition.
-- API keys or valid built-in defaults are required for model and speech features.
-- Windows system-audio capture is handled by Electron loopback capture and does not require VB-Cable.
-
-Useful files:
-- meeting-assistant-data/ai-debug-logs contains screenshots and AI conversation logs.
-- If a screenshot answer fails, check the saved JPG in meeting-assistant-data/ai-debug-logs/captures.
+项目与更新：https://github.com/jerrytian98-max/network-meeting-assistant
